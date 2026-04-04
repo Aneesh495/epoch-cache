@@ -218,3 +218,76 @@ fn compressed_keys_preserve_exact_unicode_and_payload_charges() {
         Class::Loading
     );
 }
+
+#[test]
+fn disk_survives_ram_eviction_and_purge_retires_durable_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("disk.db");
+    let mut config = Config::default();
+    let alpha = config.tenants.get_mut("alpha").unwrap();
+    alpha.disk_bytes = 4_096;
+    alpha.ram_bytes = 0;
+    let constraint = Constraint::default();
+    let old_cache = Cache::open(config.clone(), &path, 0).unwrap();
+    let lease = old_cache
+        .begin("alpha", "asset", 1, constraint)
+        .unwrap()
+        .lease
+        .unwrap();
+    assert_eq!(
+        old_cache.complete(&lease, 1, reply(7)).unwrap(),
+        Completion::DiskOnly
+    );
+    drop(old_cache);
+    let cache = Cache::open(config.clone(), &path, 2).unwrap();
+    assert_eq!(
+        cache.begin("alpha", "asset", 3, constraint).unwrap().tier,
+        Some(Tier::Disk)
+    );
+    let slow = cache
+        .begin("alpha", "asset", 11, constraint)
+        .unwrap()
+        .lease
+        .unwrap();
+    assert_eq!(cache.purge("alpha", "asset", 12).unwrap().disk_removed, 1);
+    assert_eq!(
+        cache.complete(&slow, 13, reply(7)).unwrap(),
+        Completion::Fenced
+    );
+    drop(cache);
+    let restarted = Cache::open(config, &path, 13).unwrap();
+    assert_eq!(
+        restarted
+            .begin("alpha", "asset", 13, constraint)
+            .unwrap()
+            .class,
+        Class::Loading
+    );
+}
+
+#[test]
+fn reload_is_validated_and_reduces_quota_without_retiring_live_leases() {
+    let initial = Config {
+        policy: Policy::Lru,
+        ..Default::default()
+    };
+    let cache = Cache::new(initial.clone()).unwrap();
+    let constraint = Constraint::default();
+    let lease = cache
+        .begin("alpha", "asset", 1, constraint)
+        .unwrap()
+        .lease
+        .unwrap();
+    let mut replacement = initial.clone();
+    replacement.tenants.get_mut("alpha").unwrap().workers = 1;
+    assert!(cache.reload(replacement).is_err());
+    assert_eq!(cache.config().unwrap(), initial);
+    let mut replacement = initial.clone();
+    replacement.tenants.get_mut("alpha").unwrap().ram_bytes = 0;
+    cache.reload(replacement).unwrap();
+    assert_eq!(
+        cache.complete(&lease, 2, reply(1)).unwrap(),
+        Completion::Rejected
+    );
+    assert_eq!(cache.stats("alpha").unwrap().charged_bytes, 0);
+}
