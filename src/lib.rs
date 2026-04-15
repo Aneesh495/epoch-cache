@@ -5,6 +5,7 @@ mod cache;
 mod config;
 mod directory;
 mod disk;
+pub mod http_profile;
 mod policy;
 mod types;
 
