@@ -1,0 +1,7 @@
+{
+  "name": "epoch-cache-viewer",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {"build": "tsc && node build.mjs", "check": "tsc --noEmit"},
+  "devDependencies": {"typescript": "5.9.3"}
+}
