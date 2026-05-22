@@ -1,0 +1,17 @@
+digraph G {
+  graph [rankdir=LR, bgcolor="#f2f7f6", pad=0.2, nodesep=0.35, ranksep=0.45, fontname="Helvetica", labelloc=t, label="Exact compressed directory"];
+  node [shape=box, style="rounded,filled", fillcolor="#daebe7", color="#51716e", fontname="Helvetica", fontcolor="#152b29", margin="0.15,0.09"];
+  edge [color="#50736d", fontname="Helvetica", fontsize=10, fontcolor="#244e47"];
+  n0 [label="UTF-8 key bytes"];
+  n1 [label="First 8 bytes"];
+  n2 [label="Suffix bytes"];
+  n3 [label="Prefix map"];
+  n4 [label="Suffix map"];
+  n5 [label="Resident entry"];
+  n0 -> n1 [label="split"];
+  n0 -> n2 [label="split"];
+  n1 -> n3 [label="exact match"];
+  n3 -> n4 [label="selected block"];
+  n2 -> n4 [label="exact match"];
+  n4 -> n5 [label="entry ID"];
+}

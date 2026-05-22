@@ -1,0 +1,16 @@
+digraph G {
+  graph [rankdir=LR, bgcolor="#f2f7f6", pad=0.2, nodesep=0.35, ranksep=0.45, fontname="Helvetica", labelloc=t, label="Purge racing a slow refresh"];
+  node [shape=box, style="rounded,filled", fillcolor="#daebe7", color="#51716e", fontname="Helvetica", fontcolor="#152b29", margin="0.15,0.09"];
+  edge [color="#50736d", fontname="Helvetica", fontsize=10, fontcolor="#244e47"];
+  n0 [label="Stored version 1"];
+  n1 [label="Lease 17 starts"];
+  n2 [label="Purge generation 18"];
+  n3 [label="Slow response 17"];
+  n4 [label="Fence"];
+  n5 [label="New cold read"];
+  n0 -> n1 [label="SWR"];
+  n1 -> n2 [label="while origin waits"];
+  n2 -> n3 [label="disk and RAM removed"];
+  n3 -> n4 [label="different current lease"];
+  n4 -> n5 [label="no visible copy"];
+}

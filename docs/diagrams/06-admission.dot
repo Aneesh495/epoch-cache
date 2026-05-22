@@ -1,0 +1,18 @@
+digraph G {
+  graph [rankdir=LR, bgcolor="#f2f7f6", pad=0.2, nodesep=0.35, ranksep=0.45, fontname="Helvetica", labelloc=t, label="Window admission"];
+  node [shape=box, style="rounded,filled", fillcolor="#daebe7", color="#51716e", fontname="Helvetica", fontcolor="#152b29", margin="0.15,0.09"];
+  edge [color="#50736d", fontname="Helvetica", fontsize=10, fontcolor="#244e47"];
+  n0 [label="New object"];
+  n1 [label="Rounded byte charge"];
+  n2 [label="Recency window"];
+  n3 [label="Spill candidate"];
+  n4 [label="Main victim set"];
+  n5 [label="Compare combined value"];
+  n6 [label="Admit or reject"];
+  n0 -> n1 [label="payload + metadata"];
+  n1 -> n2 [label="fits total budget"];
+  n2 -> n3 [label="window overflow"];
+  n3 -> n4 [label="compute byte deficit"];
+  n4 -> n5 [label="candidate vs victims"];
+  n5 -> n6 [label="strict improvement"];
+}

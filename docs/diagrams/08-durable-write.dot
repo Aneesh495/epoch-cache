@@ -1,0 +1,20 @@
+digraph G {
+  graph [rankdir=LR, bgcolor="#f2f7f6", pad=0.2, nodesep=0.35, ranksep=0.45, fontname="Helvetica", labelloc=t, label="Durable record replacement"];
+  node [shape=box, style="rounded,filled", fillcolor="#daebe7", color="#51716e", fontname="Helvetica", fontcolor="#152b29", margin="0.15,0.09"];
+  edge [color="#50736d", fontname="Helvetica", fontsize=10, fontcolor="#244e47"];
+  n0 [label="Prior record"];
+  n1 [label="Versioned header + CRC"];
+  n2 [label="SQLite transaction"];
+  n3 [label="Upsert record"];
+  n4 [label="Trim disk LRU"];
+  n5 [label="Bump timeline"];
+  n6 [label="Commit"];
+  n7 [label="RAM admission"];
+  n0 -> n2 [label="old snapshot"];
+  n1 -> n3 [label="checked record"];
+  n2 -> n3 [label="begin"];
+  n3 -> n4 [label="byte quota"];
+  n4 -> n5 [label="monotonic clock"];
+  n5 -> n6 [label="sync"];
+  n6 -> n7 [label="publish"];
+}

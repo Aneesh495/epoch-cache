@@ -1,0 +1,18 @@
+digraph G {
+  graph [rankdir=LR, bgcolor="#f2f7f6", pad=0.2, nodesep=0.35, ranksep=0.45, fontname="Helvetica", labelloc=t, label="Opening the disk tier"];
+  node [shape=box, style="rounded,filled", fillcolor="#daebe7", color="#51716e", fontname="Helvetica", fontcolor="#152b29", margin="0.15,0.09"];
+  edge [color="#50736d", fontname="Helvetica", fontsize=10, fontcolor="#244e47"];
+  n0 [label="Acquire exclusive lock"];
+  n1 [label="Check schema and index"];
+  n2 [label="Check timeline"];
+  n3 [label="Retain permitted tenants"];
+  n4 [label="Serve on demand"];
+  n5 [label="Verify object checksum"];
+  n6 [label="Isolate bad row"];
+  n0 -> n1 [label="owner"];
+  n1 -> n2 [label="valid catalog"];
+  n2 -> n3 [label="clock at or above watermark"];
+  n3 -> n4 [label="quota trim"];
+  n4 -> n5 [label="disk hit"];
+  n5 -> n6 [label="bad segment"];
+}

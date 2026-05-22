@@ -1,0 +1,118 @@
+name: Release preview
+on:
+  push:
+    tags: ['v*-preview.*']
+permissions:
+  contents: read
+concurrency:
+  group: preview-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: linux-x86_64
+            executable: epoch-cache
+            full: true
+          - os: macos-15
+            asset: macos-aarch64
+            executable: epoch-cache
+            full: false
+          - os: windows-2022
+            asset: windows-x86_64
+            executable: epoch-cache.exe
+            full: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.21.0'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
+      - name: Build and run contract checks
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --release
+          npm --prefix viewer ci --ignore-scripts
+          npm --prefix viewer run build
+      - name: Capture and independently verify evidence
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+          FULL: ${{ matrix.full }}
+        run: |
+          scale=quick
+          if [ "$FULL" = "true" ]; then scale=full; fi
+          python scripts/accept.py --binary "target/release/$EXECUTABLE" --viewer viewer/dist --scale "$scale" --out out
+      - name: Package and exercise the installed executable
+        env:
+          PLATFORM: ${{ matrix.asset }}
+          EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          stage=$(mktemp -d)
+          root="$PWD"
+          package="epoch-cache-$PLATFORM"
+          mkdir -p "$stage/$package/viewer" dist
+          cp "target/release/$EXECUTABLE" "$stage/$package/"
+          cp viewer/dist/{app.js,index.html,style.css} "$stage/$package/viewer/"
+          cp out/evidence.json "$stage/$package/viewer/sample.json"
+          cp README.md LICENSE "$stage/$package/"
+          printf '%s\n' "$GITHUB_SHA" > "$stage/$package/SOURCE"
+          tar -czf "dist/$package.tar.gz" -C "$stage" "$package"
+          mkdir "$stage/installed"
+          tar -xzf "dist/$package.tar.gz" -C "$stage/installed"
+          cd "$stage/installed/$package"
+          python "$root/scripts/live.py" --binary "$EXECUTABLE" --viewer viewer --out "$root/dist/$PLATFORM-install.json"
+      - name: Pack source library and full evidence
+        if: matrix.full
+        run: |
+          git archive --format=tar --prefix=epoch-cache/ "$GITHUB_SHA" | gzip -n > dist/epoch-cache-source.tar.gz
+          tar -czf dist/epoch-cache-evidence.tar.gz -C out .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: package-${{ matrix.asset }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 4
+          compression-level: 0
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Stage and publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" > dist/SOURCE
+          (cd dist && sha256sum *.tar.gz *-install.json SOURCE > SHA256SUMS && sha256sum -c SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --draft \
+            --title "Epoch Cache $GITHUB_REF_NAME" --notes-file docs/release-notes.md
+          gh release upload "$GITHUB_REF_NAME" dist/*
+          test "$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets | length')" = "$(find dist -type f | wc -l | tr -d ' ')"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false

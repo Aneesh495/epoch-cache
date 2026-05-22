@@ -1,0 +1,19 @@
+digraph G {
+  graph [rankdir=LR, bgcolor="#f2f7f6", pad=0.2, nodesep=0.35, ranksep=0.45, fontname="Helvetica", labelloc=t, label="Verified release path"];
+  node [shape=box, style="rounded,filled", fillcolor="#daebe7", color="#51716e", fontname="Helvetica", fontcolor="#152b29", margin="0.15,0.09"];
+  edge [color="#50736d", fontname="Helvetica", fontsize=10, fontcolor="#244e47"];
+  n0 [label="Source commit"];
+  n1 [label="Pinned preview tag"];
+  n2 [label="Native build matrix"];
+  n3 [label="Install smoke"];
+  n4 [label="Full replay ledger"];
+  n5 [label="Draft assets"];
+  n6 [label="Published preview"];
+  n0 -> n1 [label="exact SHA"];
+  n1 -> n2 [label="hosted build"];
+  n2 -> n3 [label="unpack"];
+  n2 -> n4 [label="Linux"];
+  n3 -> n5 [label="native receipts"];
+  n4 -> n5 [label="evidence + source"];
+  n5 -> n6 [label="SHA-256 manifest"];
+}
