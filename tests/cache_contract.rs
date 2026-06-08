@@ -291,3 +291,83 @@ fn reload_is_validated_and_reduces_quota_without_retiring_live_leases() {
     );
     assert_eq!(cache.stats("alpha").unwrap().charged_bytes, 0);
 }
+
+#[test]
+fn failed_disk_purge_preserves_ram_until_a_durable_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("disk.db");
+    let mut config = Config::default();
+    config.tenants.get_mut("alpha").unwrap().disk_bytes = 4_096;
+    let cache = Cache::open(config, &path, 0).unwrap();
+    let constraint = Constraint::default();
+    let lease = cache
+        .begin("alpha", "object", 1, constraint)
+        .unwrap()
+        .lease
+        .unwrap();
+    cache.complete(&lease, 1, reply(1)).unwrap();
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(matches!(
+        cache.purge("alpha", "object", 2),
+        Err(Error::Disk(_))
+    ));
+    assert_eq!(cache.stats("alpha").unwrap().purges, 0);
+    assert_eq!(
+        cache.begin("alpha", "object", 2, constraint).unwrap().class,
+        Class::Fresh
+    );
+    blocker.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(cache.purge("alpha", "object", 3).unwrap().disk_removed, 1);
+    assert_eq!(
+        cache.begin("alpha", "object", 4, constraint).unwrap().class,
+        Class::Loading
+    );
+}
+
+#[test]
+fn negative_entries_expire_and_never_satisfy_a_higher_origin_floor() {
+    let cache = Cache::new(Config {
+        negative_ms: 5,
+        ..Default::default()
+    })
+    .unwrap();
+    let key = "gone";
+    let active = Constraint {
+        allow_stale: true,
+        ..Default::default()
+    };
+    let lease = cache.begin("alpha", key, 0, active).unwrap().lease.unwrap();
+    let absent = Origin::Value {
+        body: Body::Missing,
+        version: version(2),
+        freshness: Freshness {
+            fresh: 800,
+            revalidate: 50,
+            on_error: 100,
+        },
+        cost: 10,
+    };
+    assert_eq!(
+        cache.complete(&lease, 0, absent).unwrap(),
+        Completion::Stored
+    );
+    assert_eq!(
+        cache.begin("alpha", key, 4, active).unwrap().class,
+        Class::Negative
+    );
+    let newer = Constraint {
+        min_version: version(3),
+        allow_stale: true,
+    };
+    let pending = cache.begin("alpha", key, 4, newer).unwrap();
+    assert!(pending.object.is_none());
+    assert_eq!(pending.class, Class::Loading);
+    cache
+        .complete(&pending.lease.unwrap(), 4, Origin::Failed)
+        .unwrap();
+    assert_eq!(
+        cache.begin("alpha", key, 5, active).unwrap().class,
+        Class::Backoff
+    );
+}
