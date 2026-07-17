@@ -13,7 +13,7 @@ Callers supply nondecreasing ticks per tenant. Every freshness window has an exc
 | Fresh | Requested version floor is met and the tick precedes the fresh deadline. |
 | Negative | Same as fresh for an origin-confirmed absence. Freshness is capped by the negative TTL. |
 | Revalidating | An eligible positive copy has reached its fresh deadline, stale was requested, the SWR deadline has not elapsed, and the key has no active failure backoff. A lease is started if one can be reserved. |
-| Outage stale | The origin reported a failure for the key, retry backoff is active, stale was requested, an eligible positive copy exists, and its error-stale deadline has not elapsed. |
+| Outage stale | A fetch failed or timed out, retry backoff is active, stale was requested, an eligible positive copy exists, and its error-stale deadline has not elapsed. |
 | Loading | No eligible copy can be served and a refresh lease was allocated. |
 | Joined | No eligible copy can be served and another lease already owns the refresh. |
 | Backoff | Recent failure has suppressed origin work and no eligible outage-stale copy can be served. |
@@ -24,6 +24,8 @@ Stale copies require an explicit read opt-in. Both stale windows are relative to
 ## Mutation
 
 A lease binds the cache instance, tenant, exact key, per-tenant sequence, predecessor version, and expiry. The refresh must still own the key's slot and precede its deadline to publish. A completed, cancelled, purged, otherwise retired, or cross-instance lease cannot publish. At the expiry tick, a still-resident lease yields `Expired`; an already swept lease yields `Fenced`. Duplicate callbacks are safe. Cancelled asynchronous service requests do not retire shared work required by other clients.
+
+Call `Cache::start_origin` when an embedder begins physical origin work. It returns true only for the first activation of a current lease. Once activated, expiry records an origin timeout and suppresses retries until the lease deadline plus the configured retry interval. A read that observes expiry first makes the same transition as a completion that reaches the deadline. A queued lease can expire before activation. In that case no failure backoff is recorded. A retired lease cannot create backoff for its successor.
 
 A hard purge and publication serialize under the tenant's shard. When persistence is enabled, purge commits the deletion transaction before invalidating the RAM object and retiring the lease. Later calls cannot receive the deleted copy. A read that already returned its immutable object handle may still hold those bytes. New origin work after the purge can populate the cache. The bounded audit ring records purge and lease generations. The durable deletion carries the invalidation across restart without retaining an unbounded per-key tombstone index.
 

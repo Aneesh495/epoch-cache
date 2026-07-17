@@ -6,13 +6,17 @@ digraph G {
   n1 [label="Pending permit"];
   n2 [label="Worker permit"];
   n3 [label="Origin call"];
-  n4 [label="Deadline"];
+  n4 [label="Queue expiry"];
+  n6 [label="Origin timeout"];
+  n7 [label="Backoff until deadline + retry"];
   n5 [label="Completion check"];
   n0 -> n1 [label="bounded queue"];
   n1 -> n2 [label="wait"];
-  n2 -> n3 [label="snapshot"];
+  n2 -> n3 [label="claim current lease"];
   n1 -> n4 [label="queue timeout"];
-  n3 -> n4 [label="origin timeout"];
+  n3 -> n6 [label="active deadline"];
+  n6 -> n7 [label="still current"];
+  n6 -> n5 [label="retired"];
   n3 -> n5 [label="response"];
   n4 -> n5 [label="cancel"];
 }

@@ -104,6 +104,19 @@ def verify(demo):
     require(race["stats"]["cache"]["fenced"] - race["before"]["cache"]["fenced"] == 1, "race fence counter")
     require(demo["outage_stale"]["class"] == "outage_stale", "outage stale separate from purge")
 
+    deadline = demo.get("deadline")
+    if deadline is not None:
+        pending, after = deadline["pending"], deadline["after"]
+        before = deadline["before"]
+        require(pending["class"] == "revalidating" and pending["generation"] is not None, "deadline refresh started")
+        require(deadline["stale"]["class"] == "outage_stale" and deadline["stale"]["body_utf8"] == "body-deadline", "timeout stale response")
+        require(deadline["strict"]["class"] == "backoff" and deadline["strict"]["body_utf8"] is None, "timeout strict response")
+        require(after["work"]["origin_deadline"] - before["work"]["origin_deadline"] == 1, "physical timeout counter")
+        require(after["work"]["origin_calls"] - before["work"]["origin_calls"] == 1, "timeout origin amplification")
+        require(after["cache"]["origin_timeouts"] - before["cache"]["origin_timeouts"] == 1, "cache timeout counter")
+        events = [event["kind"] for event in after["audit"] if event["generation"] == pending["generation"]]
+        require(events == ["start", "origin_timeout"], "origin timeout audit")
+
     storm = demo["storm"]
     before, after = storm["before"]["work"], storm["after"]["work"]
     require(storm["dedup"]["class"] == "joined", "duplicate request coalesced")
@@ -120,7 +133,10 @@ def verify(demo):
     require(after["peak_system"] == storm["after"]["queue_limit"] == 4, "queue peak")
     require(demo["restart"]["class"] == "loading" and demo["restart"]["body_utf8"] is None, "purge durable across restart")
     require(demo["auth"] == {"alpha_own_cache": "loading", "beta_to_alpha": "unauthorized", "tenant_operator": "unauthorized"}, "tenant auth boundary")
-    return {"fenced_generations": 1, "alpha_origin_calls_during_storm": 1, "queued_deadlines": 3, "beta_progress": True}
+    summary = {"fenced_generations": 1, "alpha_origin_calls_during_storm": 1, "queued_deadlines": 3, "beta_progress": True}
+    if deadline is not None:
+        summary["origin_timeout_stale"] = True
+    return summary
 
 
 def check(condition, label):
@@ -207,6 +223,25 @@ def demo(binary, viewer=None):
                 client.poll(AOPS, lambda row: row["work"]["in_system"] == 0)
                 outage_stale = client.get(ALPHA+"/stale?stale=true")
 
+                config["lease_ms"] = 330
+                client.call("PUT", "/api/config", config)
+                client.origin("alpha", "deadline", fresh=270)
+                client.get(ALPHA+"/deadline", want=(202,))
+                client.poll(AOPS, lambda row: row["work"]["in_system"] == 0)
+                seed = client.get(ALPHA+"/deadline")
+                client.origin("alpha", "deadline", delay=2300, fresh=270)
+                before_deadline = client.get(AOPS)
+                client.poll(AOPS, lambda row: row["at"] >= seed["validated_at"] + 280)
+                pending = client.get(ALPHA+"/deadline?stale=true")
+                after_deadline = client.poll(AOPS, lambda row: row["work"]["in_system"] == 0)
+                deadline = {
+                    "before": before_deadline, "pending": pending, "after": after_deadline,
+                    "strict": client.get(ALPHA+"/deadline", want=(503,)),
+                    "stale": client.get(ALPHA+"/deadline?stale=true"),
+                }
+                config["lease_ms"] = 900
+                client.call("PUT", "/api/config", config)
+
                 for key in range(5):
                     client.origin("alpha", f"slow-{key}", delay=2100, available=False)
                 client.origin("beta", "canary", fresh=2500, cost=9)
@@ -237,7 +272,7 @@ def demo(binary, viewer=None):
             finally:
                 stop(server)
 
-    evidence = dict(schema=1, auth=auth, race=race, outage_stale=outage_stale, storm=storm, restart=restart, viewer_assets=viewer_assets)
+    evidence = dict(schema=1, auth=auth, race=race, outage_stale=outage_stale, storm=storm, restart=restart, viewer_assets=viewer_assets, deadline=deadline)
     evidence["verification"] = verify(evidence)
     return evidence
 

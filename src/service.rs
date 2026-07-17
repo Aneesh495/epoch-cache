@@ -122,6 +122,7 @@ struct Work {
     origin_cost: u64,
     origin_finished: u64,
     queued_deadline: u64,
+    skipped_retired: u64,
     origin_deadline: u64,
     completed: u64,
     errors: u64,
@@ -549,6 +550,19 @@ async fn refresh(
             }
             return;
         }
+        match app.cache.start_origin(&lease, app.clock.now()) {
+            Ok(true) => {}
+            Ok(false) => {
+                data.work.skipped_retired += 1;
+                data.work.in_system -= 1;
+                return;
+            }
+            Err(_) => {
+                data.work.errors += 1;
+                data.work.in_system -= 1;
+                return;
+            }
+        }
         let object = data.objects.get(lease.key()).cloned();
         data.work.active += 1;
         data.work.peak_active = data.work.peak_active.max(data.work.active);
@@ -602,16 +616,22 @@ async fn refresh(
         }
     })
     .await;
+    if response.is_err() {
+        let remaining = left();
+        if !remaining.is_zero() {
+            tokio::time::sleep(remaining).await;
+        }
+    }
     if let Ok(mut data) = runtime.data() {
         data.work.active -= 1;
         data.work.in_system -= 1;
         let now = app.clock.now();
         let result = match response {
-            Ok(origin) => {
+            Ok(origin) if now < lease.deadline() => {
                 data.work.origin_finished += 1;
                 app.cache.complete(&lease, now, origin)
             }
-            Err(_) => {
+            _ => {
                 data.work.origin_deadline += 1;
                 app.cache.cancel(&lease, now)
             }

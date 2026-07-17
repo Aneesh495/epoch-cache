@@ -85,8 +85,8 @@ impl Config {
                 "invalid policy, timing, audit or tenant bound",
             ));
         }
-        let mut ram = 0;
-        let mut disk = 0;
+        let mut ram = 0_u64;
+        let mut disk = 0_u64;
         let mut queues = 0;
         for (name, tenant) in &self.tenants {
             if name.is_empty()
@@ -101,11 +101,14 @@ impl Config {
             {
                 return Err(Error::Config("invalid tenant name, quota or workers"));
             }
-            ram += tenant.ram_bytes;
-            disk += tenant.disk_bytes;
+            ram += tenant.ram_bytes as u64;
+            disk += tenant.disk_bytes as u64;
             queues += tenant.queue_limit;
         }
-        if ram > 256 * MIB || disk > 256 * MIB || queues > 64 * MIB / self.max_payload_bytes {
+        if ram > 256 * MIB as u64
+            || disk > 256 * MIB as u64
+            || queues > 64 * MIB / self.max_payload_bytes
+        {
             return Err(Error::Config(
                 "aggregate capacity exceeds the process limits",
             ));
