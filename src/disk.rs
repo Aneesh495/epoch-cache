@@ -307,9 +307,9 @@ impl Disk {
                  record=excluded.record, expires=excluded.expires, touched=excluded.touched, charge=excluded.charge",
                 params![tenant, key, encode(object, tenant, key), expires, now.to_be_bytes(), charge],
             ).map_err(error)?;
-            disk_checkpoint("after_record");
+            disk_checkpoint("after_record", &transaction);
             trim(&transaction, tenant, budget)?;
-            disk_checkpoint("after_trim");
+            disk_checkpoint("after_trim", &transaction);
             stored = transaction
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM records WHERE tenant=?1 AND key=?2)",
@@ -321,20 +321,20 @@ impl Disk {
             remove(&transaction, tenant, Some(key))?;
         }
         bump(&transaction, now)?;
-        disk_checkpoint("after_watermark");
+        disk_checkpoint("after_watermark", &transaction);
         transaction.commit().map_err(error)?;
-        disk_checkpoint("after_commit");
+        disk_checkpoint("after_commit", &self.connection);
         Ok(stored)
     }
 
     pub fn purge(&mut self, tenant: &str, key: Option<&str>, now: Tick) -> Result<usize> {
         let transaction = self.connection.transaction().map_err(error)?;
         let removed = remove(&transaction, tenant, key)?;
-        disk_checkpoint("after_delete");
+        disk_checkpoint("after_delete", &transaction);
         bump(&transaction, now)?;
-        disk_checkpoint("after_watermark");
+        disk_checkpoint("after_watermark", &transaction);
         transaction.commit().map_err(error)?;
-        disk_checkpoint("after_commit");
+        disk_checkpoint("after_commit", &self.connection);
         Ok(removed)
     }
 
@@ -414,10 +414,20 @@ fn remove(transaction: &Transaction<'_>, tenant: &str, key: Option<&str>) -> Res
 }
 
 #[cfg(not(test))]
-fn disk_checkpoint(_: &str) {}
+fn disk_checkpoint(_: &str, _: &Connection) {}
 
 #[cfg(test)]
-fn disk_checkpoint(stage: &str) {
+fn disk_checkpoint(stage: &str, connection: &Connection) {
+    if std::env::var("EPOCH_TEST_HOLD_AT").as_deref() == Ok(stage) {
+        // Force dirty pages out before the parent kills us. The rollback
+        // journal still owns the pre-transaction images at this point.
+        connection.cache_flush().unwrap();
+        let ready = std::env::var_os("EPOCH_TEST_READY").unwrap();
+        std::fs::write(ready, stage).unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
     if std::env::var("EPOCH_TEST_EXIT_AT").as_deref() == Ok(stage) {
         std::process::exit(73);
     }
@@ -540,9 +550,159 @@ mod tests {
                     };
                     assert_eq!(saved, expect, "{mutation} {stage} {case}");
                     assert_eq!(side, !committed || (mutation == "purge" && case % 2 == 0));
-                    assert!(disk.status("alpha").unwrap().charged_bytes <= 1_600);
+                    let charged = disk.status("alpha").unwrap().charged_bytes;
+                    assert!(charged <= 1_600);
+                    println!(
+                        "recovery exit {mutation} {stage} {case} {} {} {} {charged}",
+                        u64::from_be_bytes(watermark),
+                        saved.unwrap_or(0),
+                        u8::from(side)
+                    );
                 }
             }
+        }
+    }
+
+    fn spill_config() -> Config {
+        let mut config = Config {
+            max_payload_bytes: 256 * 1024,
+            ..Default::default()
+        };
+        for tenant in config.tenants.values_mut() {
+            tenant.disk_bytes = 1024 * 1024;
+        }
+        config
+    }
+
+    #[test]
+    fn spill_child() {
+        let Some(path) = std::env::var_os("EPOCH_SPILL_DISK") else {
+            return;
+        };
+        let mutation = std::env::var("EPOCH_SPILL_MUTATION").unwrap();
+        let mut disk = Disk::open(Path::new(&path), &spill_config(), 10).unwrap();
+        disk.connection
+            .execute_batch("PRAGMA cache_size=2; PRAGMA cache_spill=ON; PRAGMA secure_delete=ON;")
+            .unwrap();
+        std::fs::copy(&path, Path::new(&path).with_extension("before")).unwrap();
+        if mutation == "replace" {
+            disk.replace(
+                "alpha",
+                "00",
+                20,
+                Some(&object(20, 2, 240 * 1024)),
+                1024 * 1024,
+            )
+            .unwrap();
+        } else {
+            disk.purge("alpha", None, 20).unwrap();
+        }
+        panic!("parent never reached the kill checkpoint");
+    }
+
+    #[test]
+    fn kill_after_main_file_spill_recovers_a_hot_rollback_journal() {
+        let directory = tempfile::tempdir().unwrap();
+        for (mutation, stage, committed) in [
+            ("replace", "after_trim", false),
+            ("purge", "after_delete", false),
+            ("purge", "after_commit", true),
+        ] {
+            let path = directory.path().join(format!("{mutation}-{stage}.db"));
+            let marker = path.with_extension("ready");
+            let journal = path.with_file_name(format!(
+                "{}.db-journal",
+                path.file_stem().unwrap().to_string_lossy()
+            ));
+            let mut disk = Disk::open(&path, &spill_config(), 8).unwrap();
+            for id in 0..16 {
+                disk.replace(
+                    "alpha",
+                    &format!("{id:02}"),
+                    8,
+                    Some(&object(8, 1, 18 * 1024)),
+                    1024 * 1024,
+                )
+                .unwrap();
+            }
+            disk.replace(
+                "beta",
+                "untouched",
+                9,
+                Some(&object(9, 1, 18 * 1024)),
+                1024 * 1024,
+            )
+            .unwrap();
+            drop(disk);
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "disk::tests::spill_child"])
+                .env("EPOCH_SPILL_DISK", &path)
+                .env("EPOCH_SPILL_MUTATION", mutation)
+                .env("EPOCH_TEST_HOLD_AT", stage)
+                .env("EPOCH_TEST_READY", &marker)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let started = std::time::Instant::now();
+            while !marker.exists() && started.elapsed() < Duration::from_secs(5) {
+                if child.try_wait().unwrap().is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let drive_state = std::fs::read(&path);
+            let journal_state = std::fs::read(journal);
+            let killed = child.kill();
+            let exit = child.wait().unwrap();
+            assert!(
+                killed.is_ok() && !exit.success(),
+                "{mutation} {stage}: child exited before kill"
+            );
+            assert!(
+                marker.exists(),
+                "{mutation} {stage}: checkpoint was never reached"
+            );
+            assert_ne!(
+                drive_state.unwrap(),
+                std::fs::read(path.with_extension("before")).unwrap(),
+                "{mutation} {stage}: no main-file write was witnessed"
+            );
+            let journal_bytes = journal_state.as_ref().map_or(0, Vec::len);
+            if committed {
+                assert!(
+                    matches!(journal_state, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+                );
+            } else {
+                assert!(
+                    journal_state
+                        .unwrap()
+                        .starts_with(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]),
+                    "{mutation} {stage}: journal was not hot"
+                );
+            }
+
+            let mut disk = Disk::open(&path, &spill_config(), 21).unwrap();
+            assert_eq!(
+                disk.status("alpha").unwrap().records,
+                if committed { 0 } else { 16 }
+            );
+            for id in 0..16 {
+                let saved = disk.get("alpha", &format!("{id:02}"), 21).unwrap();
+                if committed {
+                    assert!(saved.is_none());
+                } else {
+                    assert_eq!(saved, Some(object(8, 1, 18 * 1024)));
+                }
+            }
+            assert_eq!(
+                disk.get("beta", "untouched", 21).unwrap(),
+                Some(object(9, 1, 18 * 1024))
+            );
+            println!(
+                "recovery kill {mutation} {stage} {journal_bytes} {} {}",
+                disk.status("alpha").unwrap().records,
+                disk.status("beta").unwrap().records
+            );
         }
     }
 
