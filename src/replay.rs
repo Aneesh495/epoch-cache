@@ -15,6 +15,8 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const TRACE_HEADER: &str = "at,tenant,key,bytes,cost,origin,purge,stale";
 const LEDGER_HEADER: &str = "at,tenant,key,class,generation,version,completion,origin_work,served_bytes,latency_ns,allocations,allocated_bytes,charged_bytes";
 const MAX_REQUESTS: u64 = 2_000_000;
+const MAX_PAYLOAD_BYTES: usize = 65_536;
+const MAX_DISTINCT_OBJECTS: usize = 131_072;
 
 #[derive(Clone, Copy)]
 enum Availability {
@@ -70,7 +72,7 @@ impl<'a> Request<'a> {
                 .key
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            || request.bytes > 16_384
+            || request.bytes > MAX_PAYLOAD_BYTES
             || request.cost == 0
             || (matches!(request.origin, Availability::Missing) && request.bytes != 0)
         {
@@ -282,6 +284,7 @@ pub fn run(
     }
     let mut config = Config {
         policy,
+        max_payload_bytes: MAX_PAYLOAD_BYTES,
         audit_capacity: 0,
         ..Default::default()
     };
@@ -331,7 +334,7 @@ pub fn run(
             return Err("body identity changes require a purge".into());
         }
         let version = identity.0;
-        if versions.len() > 32_768 {
+        if versions.len() > MAX_DISTINCT_OBJECTS {
             return Err("too many distinct trace objects".into());
         }
         let observed = observe(&cache, &request, version)?;
