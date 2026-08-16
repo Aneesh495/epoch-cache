@@ -11,13 +11,14 @@ import subprocess
 import tempfile
 import time
 
-from fixtures import WORKLOADS, generate
+from fixtures import WORKLOADS, generate, workload_budget
 from live import demo
-from verify import POLICIES, check, digest, load, verify_bundle, verify_paths, verify_run
+from recovery import capture as capture_recovery
+from repetitions import POLICIES, SLO_NS, hardware, plan, summarize
+from verify import check, digest, load, verify_bundle, verify_paths, verify_run
 
 ROOT = Path(__file__).resolve().parents[1]
 BUDGET = 12_288
-SLO = 100_000
 
 
 def git(*arguments):
@@ -51,7 +52,7 @@ def negatives(binary, artifacts):
     with tempfile.TemporaryDirectory(prefix="epoch-negative-") as scratch:
         directory = Path(scratch)
         trace = directory / "input.csv"
-        spec = dict(name=WORKLOADS[0], policy="lru", bytes_per_tenant=BUDGET, slo_ns=SLO, count=128)
+        spec = dict(name=WORKLOADS[0], policy="lru", bytes_per_tenant=BUDGET, slo_ns=SLO_NS, count=128)
         generate(trace, spec["name"], spec["count"])
         clean = directory / "clean"
         run(binary, trace, clean, spec)
@@ -96,13 +97,14 @@ def campaign(binary, viewer, output, scale, require_clean):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.mkdir()
     (output / "runs").mkdir()
-    limit = [400_000, 400_000, 200_000, 24_000] if scale == "full" else [2500, 2500, 1500, 1500]
+    limit = [400_000, 400_000, 200_000, 24_000, 64_000, 64_000] if scale == "full" else [2500, 2500, 1500, 1500, 1500, 1500]
     evidence = {
         "schema": 1, "campaign": scale, "source": source, "source_files": source_files,
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "toolchain": subprocess.check_output(["rustc", "-Vv"], text=True).strip(),
         "platform": platform.platform(),
         "cpu": platform.machine(),
+        "hardware": hardware(),
         "python": platform.python_version(),
         "binary_sha256": digest(binary),
         "inputs": {}, "runs": [], "comparison": [],
@@ -116,12 +118,30 @@ def campaign(binary, viewer, output, scale, require_clean):
             order = POLICIES[workload_index:] + POLICIES[:workload_index]
             for policy in order:
                 run_id = f"{name}-{policy}"
-                spec = dict(id=run_id, name=name, policy=policy, bytes_per_tenant=BUDGET, slo_ns=SLO, count=count)
+                spec = dict(id=run_id, name=name, policy=policy, bytes_per_tenant=workload_budget(name), slo_ns=SLO_NS, count=count)
                 destination = output / "runs" / run_id
                 spec["wall_ns"] = run(binary, trace, destination, spec)
                 evidence["runs"].append(spec)
                 evidence["comparison"].append(load(destination / "report.json"))
             trace.unlink()
+        (output / "repetitions").mkdir()
+        repeated, captured_inputs = [], {}
+        for spec in plan(scale):
+            name = spec["name"]
+            trace = work / f"{name}-timing.csv"
+            if name not in captured_inputs:
+                generate(trace, name, spec["count"])
+                captured_inputs[name] = {"sha256": digest(trace), "requests": spec["count"], "bytes": trace.stat().st_size}
+            destination = output / "repetitions" / spec["id"]
+            spec["wall_ns"] = run(binary, trace, destination, spec)
+            repeated.append((spec, load(destination / "report.json")))
+        summary = summarize(repeated)
+        save(output / "repetitions.json", {
+            "schema": 1, "inputs": captured_inputs, "runs": [spec for spec, _ in repeated], "summary": summary,
+        })
+        evidence["repetitions"] = summary
+        evidence["repetition_requests"] = sum(spec["count"] for spec, _ in repeated)
+    evidence["recovery"] = capture_recovery(output / "recovery.log")
     save(output / "live.json", demo(binary, viewer))
     save(output / "negative-controls.json", negatives(binary, output / "negative-cases"))
     evidence["executed_requests"] = sum(spec["count"] for spec in evidence["runs"])
@@ -140,4 +160,4 @@ if __name__ == "__main__":
     parser.add_argument("--allow-dirty", action="store_true", help="development run only")
     args = parser.parse_args()
     result = campaign(args.binary.resolve(), args.viewer, args.out, args.scale, not args.allow_dirty)
-    print(json.dumps({"source": result["source"], "verified_requests": result["executed_requests"]}, sort_keys=True))
+    print(json.dumps({"source": result["source"], "verified_requests": result["executed_requests"] + result["repetition_requests"]}, sort_keys=True))

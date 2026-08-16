@@ -10,10 +10,11 @@ import hashlib
 import json
 import math
 
-from fixtures import WORKLOADS, fingerprint, rows
+from fixtures import WORKLOADS, fingerprint, rows, workload_budget
 from live import verify as verify_live
 
-POLICIES = ("lru", "lfu", "window", "cost_baseline", "cost_aware")
+from recovery import verify as verify_recovery
+from repetitions import POLICIES, SLO_NS, plan, summarize
 FIELDS = (
     "requests", "misses", "origin_requests", "origin_work", "uncached_work",
     "served_bytes", "requested_bytes", "freshness_violations", "slo_violations",
@@ -263,7 +264,7 @@ def verify_run(run_dir, spec):
 def verify_bundle(directory, source_tree, expected_source):
     catalog = load(directory / "evidence.json")
     check(catalog["schema"] == 1 and catalog["source"] == expected_source, "wrong source revision")
-    required = {"live.json", "negative-controls.json"}
+    required = {"live.json", "negative-controls.json", "repetitions.json", "recovery.log"}
     for name in WORKLOADS:
         for policy in POLICIES:
             prefix = f"runs/{name}-{policy}/"
@@ -271,6 +272,10 @@ def verify_bundle(directory, source_tree, expected_source):
     mutation_names = {"wrong_generation", "altered_clock", "absent_origin_work", "forged_throughput"}
     for name in mutation_names:
         prefix = f"negative-cases/{name}/"
+        required.update({prefix + "ledger.csv.gz", prefix + "report.json"})
+    repetition_plan = list(plan(catalog["campaign"]))
+    for spec in repetition_plan:
+        prefix = f"repetitions/{spec['id']}/"
         required.update({prefix + "ledger.csv.gz", prefix + "report.json"})
     check(required.issubset(catalog["files"]), "required evidence is missing from the digest catalog")
     verify_paths(directory, catalog["files"])
@@ -288,7 +293,7 @@ def verify_bundle(directory, source_tree, expected_source):
         run_id = f"{spec['name']}-{spec['policy']}"
         check(spec["id"] == run_id, "malformed run identifier")
         check(spec["count"] == inputs[spec["name"]]["requests"], "run changed the matched input length")
-        check(spec["bytes_per_tenant"] == 12_288 and spec["slo_ns"] == 100_000, "run changed matched budget or SLO")
+        check(spec["bytes_per_tenant"] == workload_budget(spec["name"]) and spec["slo_ns"] == SLO_NS, "run changed matched budget or SLO")
         report = verify_run(directory / "runs" / run_id, spec)
         check(spec["wall_ns"] >= report["totals"]["active_ns"], "active time exceeds outer elapsed time")
         verified.append(report)
@@ -296,7 +301,24 @@ def verify_bundle(directory, source_tree, expected_source):
     check(sum(row["totals"]["requests"] for row in verified) == catalog["executed_requests"], "total replay count differs")
     if catalog["campaign"] == "full":
         check(catalog["executed_requests"] >= 1_000_000, "full campaign ran fewer than a million requests")
+    repeated = load(directory / "repetitions.json")
+    check(repeated["schema"] == 1 and len(repeated["runs"]) == len(repetition_plan), "repeated run shape differs")
+    expected_input_sizes = {spec["name"]: spec["count"] for spec in repetition_plan}
+    check(set(repeated["inputs"]) == set(expected_input_sizes), "repeated input names differ")
+    for name, count in expected_input_sizes.items():
+        check(repeated["inputs"][name] == fingerprint(name, count), f"repeated trace fingerprint differs for {name}")
+    pairs = []
+    for expected, recorded in zip(repetition_plan, repeated["runs"]):
+        check({key: value for key, value in recorded.items() if key != "wall_ns"} == expected,
+              "repeated run order or settings differ")
+        report = verify_run(directory / "repetitions" / expected["id"], recorded)
+        check(recorded["wall_ns"] >= report["totals"]["active_ns"], "repeated active time exceeds outer timer")
+        pairs.append((recorded, report))
+    check(sum(spec["count"] for spec, _ in pairs) == catalog["repetition_requests"], "repeated request count differs")
+    check(summarize(pairs) == repeated["summary"] == catalog["repetitions"], "repeated timing summary differs")
+    check(verify_recovery(directory / "recovery.log") == catalog["recovery"], "disk recovery summary differs")
     live = load(directory / "live.json")
+    check("deadline" in live, "origin timeout experiment missing")
     check(verify_live(live) == live["verification"], "loopback summary differs")
     mutations = load(directory / "negative-controls.json")
     check(set(mutations) == mutation_names, "missing semantic negative")
@@ -320,4 +342,4 @@ if __name__ == "__main__":
     parser.add_argument("--expect-source", required=True)
     args = parser.parse_args()
     result = verify_bundle(args.evidence, args.source_tree, args.expect_source)
-    print(json.dumps({"source": result["source"], "verified_requests": result["executed_requests"]}, sort_keys=True))
+    print(json.dumps({"source": result["source"], "verified_requests": result["executed_requests"] + result["repetition_requests"]}, sort_keys=True))
