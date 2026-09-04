@@ -97,3 +97,8 @@ table button { padding: 5px 9px; font-size: 13px; }
   .upload { margin-left: 0; }
   .bar-row { grid-template-columns: 6.6rem 1fr auto; gap: .55rem; }
 }
+
+.timing { margin-bottom: 16px; }
+.timing-body { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 15px 16px; }
+.timing-body span { font-size: 12px; color: var(--muted); margin-right: 14px; }
+.timing-body strong { font-family: var(--mono); font-size: 15px; }

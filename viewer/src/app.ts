@@ -19,6 +19,17 @@ interface Report {
   origin_work_saved: number;
   jain_byte_hit: number | null;
 }
+interface Spread {
+  min: number;
+  median: number;
+  max: number;
+}
+interface Repetition {
+  name: string;
+  policy: string;
+  trials: number;
+  p99_ns: Spread;
+}
 interface Audit {
   at: number;
   kind: string;
@@ -42,11 +53,14 @@ const workloads: Record<string, string> = {
   "expensive-scan": "Expensive objects and scans",
   "large-obsolete": "Large objects and working-set shifts",
   "wikimedia-popularity": "Wikimedia popularity",
-  "twitter-chronological": "Twitter cache reads"
+  "twitter-chronological": "Twitter cache reads",
+  "wikimedia-cdn": "Wikimedia CDN text",
+  "meta-cdn": "Meta CDN objects"
 };
 const requiredCounters = ["requests", "misses", "origin_work", "served_bytes", "requested_bytes",
   "freshness_violations", "allocations"] as const;
 let reports: Report[] = [];
+let repetitions: Repetition[] = [];
 let selected = "cost_aware";
 let source = "";
 let operations: Ops | undefined;
@@ -75,6 +89,10 @@ const report = (value: unknown): value is Report =>
   Object.values(value.tenants).every(counters) && Object.keys(value.tenants).length <= 64 &&
   count(value.p95_ns) && count(value.p99_ns) && count(value.origin_work_saved) &&
   (value.jain_byte_hit === null || count(value.jain_byte_hit));
+const repeated = (value: unknown): value is Repetition =>
+  object(value) && typeof value.name === "string" && typeof value.policy === "string" &&
+  count(value.trials) && object(value.p99_ns) && count(value.p99_ns.min) &&
+  count(value.p99_ns.median) && count(value.p99_ns.max);
 const event = (value: unknown): value is Audit =>
   object(value) && count(value.at) && count(value.generation) &&
   typeof value.kind === "string" && value.kind.length < 80 && (value.key === null || typeof value.key === "string") &&
@@ -145,6 +163,14 @@ function paintReports() {
   const maximum = Math.max(...scoped.map(row => row.totals.origin_work));
   byId("bars").replaceChildren(...scoped.map(row =>
     bar(label(row.policy), row.totals.origin_work, maximum, number(row.totals.origin_work), row === current)));
+  const timing = repetitions.find(row => row.name === current.name && row.policy === current.policy);
+  const timingPanel = byId("timing");
+  timingPanel.hidden = !timing;
+  if (timing) {
+    byId("timing-value").textContent = time(timing.p99_ns.median);
+    byId("timing-range").textContent = time(timing.p99_ns.min) + " to " + time(timing.p99_ns.max);
+    byId("timing-trials").textContent = number(timing.trials) + " cold-start trials · " + label(timing.policy);
+  }
   byId("tenants").replaceChildren(...Object.entries(current.tenants).map(([tenant, row]) =>
     bar(tenant, row.requested_bytes ? row.served_bytes / row.requested_bytes : 0, 1,
       pct(row.served_bytes, row.requested_bytes), true)));
@@ -175,8 +201,9 @@ function paintReports() {
   }));
 }
 
-function setReports(next: Report[], revision = "") {
+function setReports(next: Report[], revision = "", timing: Repetition[] = []) {
   reports = next;
+  repetitions = timing;
   source = revision.slice(0, 12);
   const select = byId<HTMLSelectElement>("workload");
   const choices = [...new Set(reports.map(row => row.name))];
@@ -212,7 +239,9 @@ function useDocument(value: unknown) {
   if (report(value)) return setReports([value]);
   if (object(value) && value.schema === 1 && Array.isArray(value.comparison) &&
       value.comparison.length > 0 && value.comparison.length <= 256 && value.comparison.every(report)) {
-    return setReports(value.comparison, typeof value.source === "string" ? value.source : "");
+    const timing = Array.isArray(value.repetitions) && value.repetitions.length <= 256
+      ? value.repetitions.filter(repeated) : [];
+    return setReports(value.comparison, typeof value.source === "string" ? value.source : "", timing);
   }
   if (object(value) && value.schema === 1 && object(value.race) && ops(value.race.stats)) {
     operations = value.race.stats;
