@@ -52,11 +52,11 @@ make acceptance OUT=out/full
 make verify OUT=out/full
 ```
 
-Open the run's `report.json` or the campaign's `evidence.json` in the viewer. The campaign executes all five policies against exactly matched streams and byte budgets. It checks each response, lease generation, origin charge, and byte accounting against a separate implementation. It also runs a live HTTP purge and outage scenario and rejects four semantic forgeries after regenerating their checksums.
+Open the run's `report.json` or the campaign's `evidence.json` in the viewer. The campaign executes all five policies against six matched streams and byte budgets. It includes repeated cold-start timing trials on four traces and checks recovery after forced process kills. It checks each response, lease generation, origin charge, and byte accounting against a separate implementation. It also runs a live HTTP purge and outage scenario and rejects four semantic forgeries after regenerating their checksums.
 
 ## Design and scope
 
-The library takes explicit millisecond ticks and provides a two-stage `begin` / `complete` API. A caller can plug in its own origin while the service supplies a bounded, programmable one. The five policies are LRU, LFU, windowed frequency, a cost-per-byte baseline, and a recency-window policy that uses measured origin cost and recent frequency. All five share the same correctness core.
+The library takes explicit millisecond ticks and provides a `begin` / `complete` API. Use `start_origin` when claiming physical work to distinguish a backend timeout from a queue expiry. A caller can plug in its own origin while the service supplies a bounded, programmable one. The five policies are LRU, LFU, windowed frequency, a cost-per-byte baseline, and a recency-window policy that uses measured origin cost and recent frequency. All five share the same correctness core.
 
 - [Freshness and invalidation contract](docs/contract.md)
 - [Service API and operator runbook](docs/operations.md)
