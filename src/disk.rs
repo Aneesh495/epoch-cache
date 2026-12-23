@@ -149,7 +149,7 @@ impl Disk {
             return Err(error("unknown database or disk schema"));
         }
         let integrity: String = connection
-            .pragma_query_value(None, "quick_check", |row| row.get(0))
+            .pragma_query_value(None, "integrity_check", |row| row.get(0))
             .map_err(error)?;
         if integrity != "ok" {
             return Err(error(integrity));
@@ -420,5 +420,157 @@ fn disk_checkpoint(_: &str) {}
 fn disk_checkpoint(stage: &str) {
     if std::env::var("EPOCH_TEST_EXIT_AT").as_deref() == Ok(stage) {
         std::process::exit(73);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    fn config() -> Config {
+        let mut config = Config {
+            max_payload_bytes: 1024,
+            ..Default::default()
+        };
+        let tenant = config.tenants.get_mut("alpha").unwrap();
+        tenant.disk_bytes = 1_600;
+        config
+    }
+
+    fn object(at: Tick, revision: u64, size: usize) -> Object {
+        Object {
+            body: Body::Value(vec![revision as u8; size].into()),
+            version: Version { epoch: 1, revision },
+            validated_at: at,
+            fresh_until: at + 20,
+            revalidate_until: at + 30,
+            error_until: at + 40,
+            origin_cost: 90,
+        }
+    }
+
+    #[test]
+    fn injected_child() {
+        let Ok(path) = std::env::var("EPOCH_TEST_DB") else {
+            return;
+        };
+        let mut disk = Disk::open(Path::new(&path), &config(), 10).unwrap();
+        let case = std::env::var("EPOCH_TEST_CASE")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        if std::env::var("EPOCH_TEST_MUTATION").as_deref() == Ok("write") {
+            disk.replace(
+                "alpha",
+                "asset",
+                20,
+                Some(&object(20, 2, 600 + case * 12)),
+                1_600,
+            )
+            .unwrap();
+        } else {
+            let key = (case % 2 == 0).then_some("asset");
+            disk.purge("alpha", key, 20).unwrap();
+        }
+        panic!("checkpoint was not reached");
+    }
+
+    #[test]
+    fn forty_two_process_loss_schedules_recover_transaction_and_lru() {
+        let directory = tempfile::tempdir().unwrap();
+        for (mutation, stages) in [
+            (
+                "write",
+                &[
+                    "after_record",
+                    "after_trim",
+                    "after_watermark",
+                    "after_commit",
+                ][..],
+            ),
+            (
+                "purge",
+                &["after_delete", "after_watermark", "after_commit"][..],
+            ),
+        ] {
+            for stage in stages {
+                for case in 0..6 {
+                    let path = directory
+                        .path()
+                        .join(format!("{mutation}-{stage}-{case}.db"));
+                    let mut disk = Disk::open(&path, &config(), 5).unwrap();
+                    disk.replace("alpha", "side", 5, Some(&object(5, 1, 650)), 1_600)
+                        .unwrap();
+                    disk.replace("alpha", "asset", 9, Some(&object(9, 1, 100 + case)), 1_600)
+                        .unwrap();
+                    drop(disk);
+                    let exit = Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "disk::tests::injected_child"])
+                        .env("EPOCH_TEST_DB", &path)
+                        .env("EPOCH_TEST_EXIT_AT", stage)
+                        .env("EPOCH_TEST_MUTATION", mutation)
+                        .env("EPOCH_TEST_CASE", case.to_string())
+                        .stdout(Stdio::null())
+                        .status()
+                        .unwrap();
+                    assert_eq!(exit.code(), Some(73));
+                    let mut disk = Disk::open(&path, &config(), 21).unwrap();
+                    let saved = disk
+                        .get("alpha", "asset", 21)
+                        .unwrap()
+                        .map(|entry| entry.version.revision);
+                    let side = disk.get("alpha", "side", 21).unwrap().is_some();
+                    let committed = *stage == "after_commit";
+                    let expect = match (mutation, committed) {
+                        ("write", true) => Some(2),
+                        ("purge", true) => None,
+                        _ => Some(1),
+                    };
+                    assert_eq!(saved, expect, "{mutation} {stage} {case}");
+                    assert_eq!(side, !committed || (mutation == "purge" && case % 2 == 0));
+                    assert!(disk.status("alpha").unwrap().charged_bytes <= 1_600);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_records_are_isolated_and_a_damaged_catalog_fails_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("disk.db");
+        let mut disk = Disk::open(&path, &config(), 5).unwrap();
+        disk.replace("alpha", "bad", 6, Some(&object(6, 1, 28)), 1_600)
+            .unwrap();
+        disk.replace("alpha", "good", 7, Some(&object(7, 1, 28)), 1_600)
+            .unwrap();
+        disk.connection
+            .execute(
+                "UPDATE records SET record=zeroblob(length(record)) WHERE key='bad'",
+                [],
+            )
+            .unwrap();
+        assert!(disk.get("alpha", "bad", 8).unwrap().is_none());
+        assert!(disk.get("alpha", "good", 8).unwrap().is_some());
+        assert_eq!(disk.status("alpha").unwrap().corrupt_removed, 1);
+        assert!(Disk::open(&path, &config(), 9).is_err());
+        let root: usize = disk
+            .connection
+            .query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE name='disk_lru'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let page: usize = disk
+            .connection
+            .pragma_query_value(None, "page_size", |row| row.get(0))
+            .unwrap();
+        drop(disk);
+        assert!(matches!(Disk::open(&path, &config(), 7), Err(Error::Clock)));
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[(root - 1) * page] = 255;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(Disk::open(&path, &config(), 9).is_err());
     }
 }

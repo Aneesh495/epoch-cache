@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 
+type Suffixes<T> = HashMap<Box<[u8]>, T>;
+
 const PREFIX_BYTES: usize = 8;
 
 /// Groups keys with the same leading bytes. Both levels use exact byte equality.
 pub(crate) struct Directory<T> {
-    blocks: HashMap<Box<[u8]>, HashMap<Box<[u8]>, T>>,
+    blocks: HashMap<Box<[u8]>, Suffixes<T>>,
 }
 
 impl<T> Default for Directory<T> {
