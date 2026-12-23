@@ -1,0 +1,19 @@
+digraph G {
+  graph [rankdir=LR, bgcolor="#f2f7f6", pad=0.2, nodesep=0.35, ranksep=0.45, fontname="Helvetica", labelloc=t, label="Independent evidence replay"];
+  node [shape=box, style="rounded,filled", fillcolor="#daebe7", color="#51716e", fontname="Helvetica", fontcolor="#152b29", margin="0.15,0.09"];
+  edge [color="#50736d", fontname="Helvetica", fontsize=10, fontcolor="#244e47"];
+  n0 [label="Pinned fixture"];
+  n1 [label="Cache replay"];
+  n2 [label="Event ledger"];
+  n3 [label="Separate state model"];
+  n4 [label="Compare decisions"];
+  n5 [label="Recompute metrics"];
+  n6 [label="Reject changed semantics"];
+  n0 -> n1 [label="matched stream"];
+  n0 -> n3 [label="regenerate input"];
+  n1 -> n2 [label="capture each row"];
+  n2 -> n4 [label="observed"];
+  n3 -> n4 [label="expected"];
+  n4 -> n5 [label="matches"];
+  n4 -> n6 [label="diverges"];
+}

@@ -1,0 +1,21 @@
+digraph G {
+  graph [rankdir=LR, bgcolor="#f2f7f6", pad=0.2, nodesep=0.35, ranksep=0.45, fontname="Helvetica", labelloc=t, label="Architecture"];
+  node [shape=box, style="rounded,filled", fillcolor="#daebe7", color="#51716e", fontname="Helvetica", fontcolor="#152b29", margin="0.15,0.09"];
+  edge [color="#50736d", fontname="Helvetica", fontsize=10, fontcolor="#244e47"];
+  n0 [label="Client or embedder"];
+  n1 [label="Checked read"];
+  n2 [label="Tenant shard"];
+  n3 [label="Refresh leases"];
+  n4 [label="Modeled origin"];
+  n5 [label="RAM policy"];
+  n6 [label="Disk records"];
+  n7 [label="Audit and replay"];
+  n0 -> n1 [label="begin"];
+  n1 -> n2 [label="tenant / key"];
+  n2 -> n3 [label="stale or cold"];
+  n3 -> n4 [label="bounded fetch"];
+  n4 -> n2 [label="conditional reply"];
+  n2 -> n5 [label="placement"];
+  n2 -> n6 [label="transaction"];
+  n2 -> n7 [label="events"];
+}

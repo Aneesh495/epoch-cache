@@ -1,0 +1,18 @@
+digraph G {
+  graph [rankdir=LR, bgcolor="#f2f7f6", pad=0.2, nodesep=0.35, ranksep=0.45, fontname="Helvetica", labelloc=t, label="Freshness state"];
+  node [shape=box, style="rounded,filled", fillcolor="#daebe7", color="#51716e", fontname="Helvetica", fontcolor="#152b29", margin="0.15,0.09"];
+  edge [color="#50736d", fontname="Helvetica", fontsize=10, fontcolor="#244e47"];
+  n0 [label="Validated copy"];
+  n1 [label="Fresh"];
+  n2 [label="SWR window"];
+  n3 [label="Known failure"];
+  n4 [label="Outage-stale window"];
+  n5 [label="Cold / backoff"];
+  n0 -> n1 [label="admit"];
+  n1 -> n2 [label="fresh deadline"];
+  n1 -> n5 [label="negative deadline"];
+  n2 -> n3 [label="origin failure"];
+  n3 -> n4 [label="backoff and opt-in"];
+  n2 -> n5 [label="SWR expires"];
+  n4 -> n5 [label="error deadline"];
+}
