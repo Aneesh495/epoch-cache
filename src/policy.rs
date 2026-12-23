@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Policy {
     Lru,
@@ -182,7 +182,7 @@ impl Memory {
                 (u128::from(entry.object.origin_cost) << 32) / entry.weight as u128
             }
             Policy::CostAware => {
-                (u128::from(entry.hits) * u128::from(entry.object.origin_cost.max(1)) << 32)
+                ((u128::from(entry.hits) * u128::from(entry.object.origin_cost.max(1))) << 32)
                     / entry.weight as u128
             }
         };
