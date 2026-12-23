@@ -47,7 +47,7 @@ def run(binary, trace, destination, spec):
     return wall_ns
 
 
-def negatives(binary):
+def negatives(binary, artifacts):
     with tempfile.TemporaryDirectory(prefix="epoch-negative-") as scratch:
         directory = Path(scratch)
         trace = directory / "input.csv"
@@ -62,8 +62,8 @@ def negatives(binary):
         first = next(index for index, row in enumerate(rows[1:], start=1) if int(row[7]) > 0)
         results = {}
         for name in ("wrong_generation", "altered_clock", "absent_origin_work", "forged_throughput"):
-            target = directory / name
-            target.mkdir()
+            target = artifacts / name
+            target.mkdir(parents=True)
             modified = [row[:] for row in rows]
             changed_report = dict(report)
             if name == "wrong_generation":
@@ -123,7 +123,7 @@ def campaign(binary, viewer, output, scale, require_clean):
                 evidence["comparison"].append(load(destination / "report.json"))
             trace.unlink()
     save(output / "live.json", demo(binary, viewer))
-    save(output / "negative-controls.json", negatives(binary))
+    save(output / "negative-controls.json", negatives(binary, output / "negative-cases"))
     evidence["executed_requests"] = sum(spec["count"] for spec in evidence["runs"])
     evidence["files"] = {path.relative_to(output).as_posix(): digest(path) for path in sorted(output.rglob("*")) if path.is_file()}
     save(output / "evidence.json", evidence)

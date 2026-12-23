@@ -1,6 +1,6 @@
 """Emit bounded, reproducible replay fixtures from a small pinned input."""
 from bisect import bisect_right
-from itertools import accumulate
+from itertools import accumulate, chain
 from pathlib import Path
 import argparse
 import csv
@@ -80,6 +80,16 @@ def rows(workload, count):
         yield (index // 3, tenant, f"object-{key}", 0 if missing else size, cost,
                "missing" if missing else "down" if down else "up",
                int(index % 293 == 0), int(index % 7 != 0))
+
+
+def fingerprint(workload, count):
+    digest = hashlib.sha256()
+    size = 0
+    for row in chain((HEADER,), rows(workload, count)):
+        line = (",".join(map(str, row)) + "\n").encode("utf-8")
+        digest.update(line)
+        size += len(line)
+    return {"sha256": digest.hexdigest(), "requests": count, "bytes": size}
 
 
 def generate(path, workload, count):

@@ -10,7 +10,7 @@ import hashlib
 import json
 import math
 
-from fixtures import rows
+from fixtures import WORKLOADS, fingerprint, rows
 from live import verify as verify_live
 
 POLICIES = ("lru", "lfu", "window", "cost_baseline", "cost_aware")
@@ -263,12 +263,32 @@ def verify_run(run_dir, spec):
 def verify_bundle(directory, source_tree, expected_source):
     catalog = load(directory / "evidence.json")
     check(catalog["schema"] == 1 and catalog["source"] == expected_source, "wrong source revision")
+    required = {"live.json", "negative-controls.json"}
+    for name in WORKLOADS:
+        for policy in POLICIES:
+            prefix = f"runs/{name}-{policy}/"
+            required.update({prefix + "ledger.csv.gz", prefix + "report.json"})
+    mutation_names = {"wrong_generation", "altered_clock", "absent_origin_work", "forged_throughput"}
+    for name in mutation_names:
+        prefix = f"negative-cases/{name}/"
+        required.update({prefix + "ledger.csv.gz", prefix + "report.json"})
+    check(required.issubset(catalog["files"]), "required evidence is missing from the digest catalog")
     verify_paths(directory, catalog["files"])
     verify_paths(source_tree, catalog["source_files"])
+    inputs = catalog["inputs"]
+    check(set(inputs) == set(WORKLOADS), "missing input identities")
+    for name, item in inputs.items():
+        check(0 < item["requests"] <= 2_000_000, "input row count out of bounds")
+        check(item == fingerprint(name, item["requests"]), f"regenerated input checksum differs for {name}")
+    expected_runs = {(name, policy) for name in WORKLOADS for policy in POLICIES}
+    declared_runs = [(spec["name"], spec["policy"]) for spec in catalog["runs"]]
+    check(set(declared_runs) == expected_runs and len(declared_runs) == len(expected_runs), "missing or repeated policy run")
     verified = []
     for spec in catalog["runs"]:
         run_id = f"{spec['name']}-{spec['policy']}"
         check(spec["id"] == run_id, "malformed run identifier")
+        check(spec["count"] == inputs[spec["name"]]["requests"], "run changed the matched input length")
+        check(spec["bytes_per_tenant"] == 12_288 and spec["slo_ns"] == 100_000, "run changed matched budget or SLO")
         report = verify_run(directory / "runs" / run_id, spec)
         check(spec["wall_ns"] >= report["totals"]["active_ns"], "active time exceeds outer elapsed time")
         verified.append(report)
@@ -276,9 +296,20 @@ def verify_bundle(directory, source_tree, expected_source):
     check(sum(row["totals"]["requests"] for row in verified) == catalog["executed_requests"], "total replay count differs")
     if catalog["campaign"] == "full":
         check(catalog["executed_requests"] >= 1_000_000, "full campaign ran fewer than a million requests")
-    if "live.json" in catalog["files"]:
-        live = load(directory / "live.json")
-        check(verify_live(live) == live["verification"], "loopback summary differs")
+    live = load(directory / "live.json")
+    check(verify_live(live) == live["verification"], "loopback summary differs")
+    mutations = load(directory / "negative-controls.json")
+    check(set(mutations) == mutation_names, "missing semantic negative")
+    control = dict(name=WORKLOADS[0], policy="lru", bytes_per_tenant=12_288, slo_ns=100_000, count=128)
+    for name, record in mutations.items():
+        target = directory / "negative-cases" / name
+        verify_paths(target, record["modified_checksums"])
+        try:
+            verify_run(target, control)
+        except ValueError as failure:
+            check(record["result"] == "rejected" and record["reason"] == str(failure), f"changed negative result {name}")
+        else:
+            raise ValueError(f"negative control unexpectedly accepted: {name}")
     return catalog
 
 

@@ -515,6 +515,17 @@ mod tests {
                         .status()
                         .unwrap();
                     assert_eq!(exit.code(), Some(73));
+                    let reopened = Connection::open(&path).unwrap();
+                    let watermark: [u8; 8] = reopened
+                        .query_row("SELECT high_water FROM timeline WHERE id=1", [], |row| {
+                            row.get(0)
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        u64::from_be_bytes(watermark),
+                        if *stage == "after_commit" { 20 } else { 10 }
+                    );
+                    drop(reopened);
                     let mut disk = Disk::open(&path, &config(), 21).unwrap();
                     let saved = disk
                         .get("alpha", "asset", 21)
