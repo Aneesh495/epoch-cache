@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Epoch Cache</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">▥</span> Epoch Cache</a>
+    <nav aria-label="Views">
+      <button class="nav active" id="replay-tab" type="button" aria-controls="replay">Replay</button>
+      <button class="nav" id="audit-tab" type="button" aria-controls="audit">Operator</button>
+    </nav>
+    <label class="upload">Open evidence <input id="files" type="file" accept=".json,application/json" multiple></label>
+  </header>
+  <main>
+    <div id="status" role="status" hidden></div>
+    <section id="replay" aria-label="Replay comparison">
+      <div class="intro">
+        <div><p class="kicker">Trace replay</p><h1>Compare cache policies</h1></div>
+        <label id="workload-label" hidden>Workload <select id="workload"></select></label>
+      </div>
+      <div class="empty" id="replay-empty">
+        <h2>Open a replay report</h2>
+        <p>Load an evidence.json from the acceptance campaign or a report.json from the replay command.</p>
+      </div>
+      <div id="dashboard" hidden>
+        <div class="metrics" id="metrics"></div>
+        <div class="grid">
+          <section class="panel">
+            <div class="panel-head"><h2>Origin work</h2><span>Cost units · lower is better</span></div>
+            <div id="bars"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>Tenant byte hits</h2><span>Selected policy</span></div>
+            <div id="tenants"></div>
+          </section>
+        </div>
+        <section class="panel">
+          <div class="panel-head"><h2>Policy comparison</h2><span id="comparison-note"></span></div>
+          <div class="scroll"><table>
+            <thead><tr><th scope="col">Policy</th><th scope="col">Miss ratio</th><th scope="col">Byte hits</th><th scope="col">Origin work</th><th scope="col">p95</th><th scope="col">p99</th><th scope="col">Alloc / req</th><th scope="col">Fairness</th></tr></thead>
+            <tbody id="policies"></tbody>
+          </table></div>
+        </section>
+      </div>
+    </section>
+    <section id="audit" aria-label="Operations" hidden>
+      <div class="intro"><div><p class="kicker">Cache operations</p><h1>Inspect refresh and purge</h1></div></div>
+      <form class="panel tools" id="operator">
+        <label>Tenant <input id="tenant" value="alpha" maxlength="32" required></label>
+        <label>Operator token <input id="token" type="password" maxlength="128" autocomplete="off"></label>
+        <button type="submit">Refresh</button>
+        <button type="button" id="reconcile">Reconcile</button>
+      </form>
+      <form class="panel tools" id="purge">
+        <label>Cache key <input id="key" maxlength="512" required></label>
+        <button type="submit" class="danger">Hard purge key</button>
+      </form>
+      <div class="metrics" id="live-metrics"></div>
+      <section class="panel">
+        <div class="panel-head"><h2>Audit ledger</h2><label>Event <select id="event-kind"><option value="">All events</option></select></label></div>
+        <p class="empty audit-empty" id="audit-empty">Load live.json or refresh a running service to inspect its ledger.</p>
+        <div class="scroll">
+          <table id="audit-table" hidden>
+            <thead><tr><th scope="col">Clock (ms)</th><th scope="col">Event</th><th scope="col">Generation</th><th scope="col">Key</th><th scope="col">Origin version</th></tr></thead>
+            <tbody id="events"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
