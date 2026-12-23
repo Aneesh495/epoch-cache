@@ -1,0 +1,6 @@
+/target/
+/viewer/node_modules/
+/viewer/dist/
+/out/
+__pycache__/
+.DS_Store

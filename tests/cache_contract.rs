@@ -1,0 +1,220 @@
+use epoch_cache::*;
+use std::sync::Arc;
+
+fn version(revision: u64) -> Version {
+    Version { epoch: 1, revision }
+}
+
+fn reply(revision: u64) -> Origin {
+    Origin::Value {
+        body: Body::Value(Arc::from([b'v'])),
+        version: version(revision),
+        freshness: Freshness {
+            fresh: 10,
+            revalidate: 10,
+            on_error: 30,
+        },
+        cost: 20,
+    }
+}
+
+#[test]
+fn refresh_loses_race_to_purge_and_new_fill() {
+    let cache = Cache::new(Config::default()).unwrap();
+    let stale = Constraint {
+        allow_stale: true,
+        ..Default::default()
+    };
+    let initial = cache
+        .begin("alpha", "asset", 1, stale)
+        .unwrap()
+        .lease
+        .unwrap();
+    assert_eq!(
+        cache.complete(&initial, 2, reply(1)).unwrap(),
+        Completion::Stored
+    );
+    let read = cache.begin("alpha", "asset", 12, stale).unwrap();
+    assert_eq!(read.class, Class::Revalidating);
+    let slow = read.lease.unwrap();
+    assert_eq!(slow.conditional(), Some(version(1)));
+    assert_eq!(cache.purge("alpha", "asset", 13).unwrap().retired_leases, 1);
+    let current = cache
+        .begin("alpha", "asset", 14, stale)
+        .unwrap()
+        .lease
+        .unwrap();
+    assert_eq!(
+        cache.complete(&current, 15, reply(2)).unwrap(),
+        Completion::Stored
+    );
+    assert_eq!(
+        cache.complete(&slow, 16, reply(1)).unwrap(),
+        Completion::Fenced
+    );
+    assert_eq!(
+        cache
+            .begin("alpha", "asset", 17, stale)
+            .unwrap()
+            .object
+            .unwrap()
+            .version,
+        version(2)
+    );
+    assert_eq!(
+        cache.begin("beta", "asset", 17, stale).unwrap().class,
+        Class::Loading
+    );
+}
+
+#[test]
+fn outage_stale_has_an_exclusive_deadline_and_requires_opt_in() {
+    let cache = Cache::new(Config::default()).unwrap();
+    let stale = Constraint {
+        allow_stale: true,
+        ..Default::default()
+    };
+    let initial = cache
+        .begin("alpha", "asset", 0, stale)
+        .unwrap()
+        .lease
+        .unwrap();
+    cache.complete(&initial, 0, reply(1)).unwrap();
+    let slow = cache
+        .begin("alpha", "asset", 10, stale)
+        .unwrap()
+        .lease
+        .unwrap();
+    assert_eq!(
+        cache.complete(&slow, 11, Origin::Failed).unwrap(),
+        Completion::OriginFailed
+    );
+    assert_eq!(
+        cache.begin("alpha", "asset", 39, stale).unwrap().class,
+        Class::OutageStale
+    );
+    assert_eq!(
+        cache
+            .begin("alpha", "asset", 39, Constraint::default())
+            .unwrap()
+            .class,
+        Class::Backoff
+    );
+    assert_eq!(
+        cache.begin("alpha", "asset", 40, stale).unwrap().class,
+        Class::Backoff
+    );
+    assert!(matches!(
+        cache.begin("alpha", "asset", 39, stale),
+        Err(Error::Clock)
+    ));
+}
+
+#[test]
+fn abandoned_leases_free_quota_and_late_results_cannot_replace_new_work() {
+    let mut config = Config {
+        lease_ms: 5,
+        ..Default::default()
+    };
+    config.tenants.get_mut("alpha").unwrap().queue_limit = 2;
+    let cache = Cache::new(config).unwrap();
+    let constraint = Constraint::default();
+    let a = cache
+        .begin("alpha", "one", 1, constraint)
+        .unwrap()
+        .lease
+        .unwrap();
+    assert_eq!(
+        cache.begin("alpha", "one", 1, constraint).unwrap().class,
+        Class::Joined
+    );
+    cache.begin("alpha", "two", 1, constraint).unwrap();
+    assert_eq!(
+        cache.begin("alpha", "three", 5, constraint).unwrap().class,
+        Class::QueueFull
+    );
+    assert_eq!(
+        cache.begin("alpha", "three", 6, constraint).unwrap().class,
+        Class::Loading
+    );
+    assert_eq!(cache.complete(&a, 6, reply(1)).unwrap(), Completion::Fenced);
+    assert_eq!(cache.stats("alpha").unwrap().expired, 2);
+}
+
+#[test]
+fn bounds_are_checked_and_leases_do_not_cross_instances() {
+    let config = Config::default();
+    let first = Cache::new(config.clone()).unwrap();
+    let second = Cache::new(config.clone()).unwrap();
+    assert!(matches!(
+        first.begin("alpha", "asset", u64::MAX, Constraint::default()),
+        Err(Error::Overflow)
+    ));
+    let lease = first
+        .begin("beta", "asset", 0, Constraint::default())
+        .unwrap()
+        .lease
+        .unwrap();
+    let oversized = Origin::Value {
+        body: Body::Value(vec![0; config.max_payload_bytes + 1].into()),
+        version: version(1),
+        freshness: Freshness {
+            fresh: 1,
+            revalidate: 0,
+            on_error: 0,
+        },
+        cost: 1,
+    };
+    assert!(matches!(
+        first.complete(&lease, 0, oversized),
+        Err(Error::Origin(_))
+    ));
+    assert_eq!(
+        second.complete(&lease, 0, reply(1)).unwrap(),
+        Completion::Fenced
+    );
+    assert_eq!(first.cancel(&lease, 0).unwrap(), Completion::Cancelled);
+}
+
+#[test]
+fn compressed_keys_preserve_exact_unicode_and_payload_charges() {
+    let mut config = Config {
+        policy: Policy::Lru,
+        ..Default::default()
+    };
+    config.tenants.get_mut("alpha").unwrap().ram_bytes = 640;
+    let cache = Cache::new(config).unwrap();
+    let constraint = Constraint::default();
+    for (id, key) in ["1234567é-a", "1234567ê-a", "1234567é-b"]
+        .into_iter()
+        .enumerate()
+    {
+        let lease = cache
+            .begin("alpha", key, 3, constraint)
+            .unwrap()
+            .lease
+            .unwrap();
+        cache.complete(&lease, 3, reply(id as u64)).unwrap();
+    }
+    let stats = cache.stats("alpha").unwrap();
+    assert_eq!(
+        (stats.resident, stats.charged_bytes, stats.evicted),
+        (2, 640, 1)
+    );
+    assert_eq!(
+        cache
+            .begin("alpha", "1234567ê-a", 4, constraint)
+            .unwrap()
+            .object
+            .unwrap()
+            .version,
+        version(1)
+    );
+    assert_eq!(
+        cache
+            .begin("alpha", "1234567é-a", 4, constraint)
+            .unwrap()
+            .class,
+        Class::Loading
+    );
+}
