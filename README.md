@@ -65,3 +65,9 @@ The library takes explicit millisecond ticks and provides a two-stage `begin` / 
 - [Source-linked walkthroughs](docs/walkthroughs.md)
 
 Epoch Cache focuses on replacing copies within an origin-cost and freshness budget. Nexus stores and coordinates distributed state. Tessera builds persistent retrieval indexes. Torque's cache is a component of a broader proxy. Epoch Cache exposes the same per-key temporal rules and reporting through its library, replay CLI, and service. [Nexus](https://github.com/Aneesh495/nexus/blob/e4199561a96b1ab2ee91f31bba3963f69231bec3/README.md), [Tessera](https://github.com/Aneesh495/tessera/blob/40f21a1f27efc6979f370e0e945a1d93d4dd4379/README.md), [Torque](https://github.com/Aneesh495/torque/blob/38caaa69d3162d2f29cec3257f87a28a227d98ff/README.md).
+
+A reference locality diagnostic for saved replay traces is available via
+`python scripts/locality.py trace.csv --capacities 1 4 16 64`.
+It computes exact distinct reuse distances and fully associative object-count
+LRU miss curves separately per tenant. It is deliberately not a prediction
+of byte-quota, expiration, purge or origin-dependent production cache behavior.
