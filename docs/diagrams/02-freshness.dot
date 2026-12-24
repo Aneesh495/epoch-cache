@@ -11,7 +11,7 @@ digraph G {
   n0 -> n1 [label="admit"];
   n1 -> n2 [label="fresh deadline"];
   n1 -> n5 [label="negative deadline"];
-  n2 -> n3 [label="origin failure"];
+  n2 -> n3 [label="failure or active timeout"];
   n3 -> n4 [label="backoff and opt-in"];
   n2 -> n5 [label="SWR expires"];
   n4 -> n5 [label="error deadline"];

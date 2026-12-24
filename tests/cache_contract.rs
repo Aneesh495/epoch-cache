@@ -371,3 +371,109 @@ fn negative_entries_expire_and_never_satisfy_a_higher_origin_floor() {
         Class::Backoff
     );
 }
+
+#[test]
+fn started_expiry_enables_outage_stale_whichever_operation_observes_it_first() {
+    for finish_first in [false, true] {
+        let config = Config {
+            lease_ms: 5,
+            retry_ms: 7,
+            ..Default::default()
+        };
+        let cache = Cache::new(config).unwrap();
+        let stale = Constraint {
+            allow_stale: true,
+            ..Default::default()
+        };
+        let leased = cache
+            .begin("alpha", "deadline", 0, stale)
+            .unwrap()
+            .lease
+            .unwrap();
+        cache.complete(&leased, 0, reply(1)).unwrap();
+        let leased = cache
+            .begin("alpha", "deadline", 10, stale)
+            .unwrap()
+            .lease
+            .unwrap();
+        assert!(cache.start_origin(&leased, 11).unwrap());
+        assert!(!cache.start_origin(&leased, 11).unwrap());
+        if finish_first {
+            assert_eq!(
+                cache.complete(&leased, 15, reply(2)).unwrap(),
+                Completion::Expired
+            );
+        }
+        let observed = cache.begin("alpha", "deadline", 15, stale).unwrap();
+        assert_eq!(observed.class, Class::OutageStale);
+        assert_eq!(observed.object.unwrap().version, version(1));
+        assert!(observed.lease.is_none());
+        assert_eq!(
+            cache.complete(&leased, 15, reply(2)).unwrap(),
+            Completion::Fenced
+        );
+        assert_eq!(cache.stats("alpha").unwrap().origin_timeouts, 1);
+        assert_eq!(
+            cache
+                .audit("alpha")
+                .unwrap()
+                .iter()
+                .filter(|entry| entry.kind == AuditKind::OriginTimeout)
+                .count(),
+            1
+        );
+        assert_eq!(
+            cache.begin("alpha", "deadline", 22, stale).unwrap().class,
+            Class::Loading
+        );
+    }
+}
+
+#[test]
+fn queued_or_purged_lease_expiry_never_introduces_outage_backoff() {
+    let cache = Cache::new(Config {
+        lease_ms: 3,
+        ..Default::default()
+    })
+    .unwrap();
+    let strict = Constraint::default();
+    let queued = cache
+        .begin("alpha", "key", 1, strict)
+        .unwrap()
+        .lease
+        .unwrap();
+    assert!(!cache.start_origin(&queued, 4).unwrap());
+    let running = cache
+        .begin("alpha", "key", 4, strict)
+        .unwrap()
+        .lease
+        .unwrap();
+    assert!(cache.start_origin(&running, 4).unwrap());
+    cache.purge("alpha", "key", 5).unwrap();
+    assert_eq!(cache.cancel(&running, 7).unwrap(), Completion::Fenced);
+    assert_eq!(cache.stats("alpha").unwrap().origin_timeouts, 0);
+    assert_eq!(
+        cache.begin("alpha", "key", 7, strict).unwrap().class,
+        Class::Loading
+    );
+}
+
+#[test]
+fn aggregate_quota_rejects_more_than_a_32_bit_address_space() {
+    let mut config = Config::default();
+    let limits = Tenant {
+        ram_bytes: 128 * 1024 * 1024,
+        disk_bytes: 0,
+        workers: 1,
+        queue_limit: 1,
+    };
+    config.tenants = (0..64)
+        .map(|id| (format!("tenant-{id}"), limits.clone()))
+        .collect();
+    assert!(matches!(config.validate(), Err(Error::Config(_))));
+    for limits in config.tenants.values_mut() {
+        limits.disk_bytes = limits.ram_bytes;
+        limits.ram_bytes = 0;
+    }
+    assert!(matches!(config.validate(), Err(Error::Config(_))));
+}

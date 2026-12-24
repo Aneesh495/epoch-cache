@@ -18,7 +18,7 @@ Encode keys as a single URI segment. The HTTP service transports modeled UTF-8 b
 
 Loopback without credentials is for single-operator local use. With `--credentials FILE`, supply a JSON object with `admin` and `tenants`. Give every configured tenant a distinct token and use a distinct admin token. Tokens must contain 24 to 128 visible ASCII characters. Requests use the `Authorization: Bearer …` header. For a remote connection, put the service behind your TLS terminator. A non-loopback bind requires credentials. Use an external connection limit and request timeout at the proxy boundary. The application caps headers, path length, handler count, JSON payloads, per-tenant workers, and total pending refresh work.
 
-A retired generation may still occupy a physical permit until its backend operation returns or reaches its deadline. The operator ledger exposes this distinction. `peak_system` counts active and queued jobs. `peak_active` counts physical origin calls. `queued_deadline` and `origin_deadline` separate where time was spent. A purge can therefore fence a completion while the saturated tenant briefly returns `429`.
+A retired generation may still occupy a physical permit until its backend operation returns or reaches its deadline. The operator ledger exposes this distinction. `peak_system` counts active and queued jobs. `peak_active` counts physical origin calls. `queued_deadline` and `origin_deadline` separate where time was spent. `skipped_retired` counts queued work that lost its lease before an origin slot became available. `origin_timeouts` counts active leases that expired in the cache. Purges can fence a completion while the saturated tenant briefly returns `429`.
 
 ## Persistence and recovery
 

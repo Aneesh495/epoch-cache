@@ -19,6 +19,7 @@ pub enum AuditKind {
     Failed,
     Fenced,
     Expired,
+    OriginTimeout,
     Cancelled,
     Bypassed,
     Purge,
@@ -55,6 +56,8 @@ pub struct Stats {
     pub failures: u64,
     pub fenced: u64,
     pub expired: u64,
+    #[serde(default)]
+    pub origin_timeouts: u64,
     pub cancelled: u64,
     pub bypassed: u64,
     pub purges: u64,
@@ -79,6 +82,7 @@ struct Flight {
     id: u64,
     deadline: Tick,
     predecessor: Option<Object>,
+    origin_started: bool,
 }
 
 struct TenantState {
@@ -128,7 +132,7 @@ impl TenantState {
         }
     }
 
-    fn expire(&mut self, now: Tick, capacity: usize) {
+    fn expire(&mut self, now: Tick, config: &Config, limits: &Tenant) {
         if now < self.next_expiry {
             return;
         }
@@ -136,7 +140,12 @@ impl TenantState {
         let mut expired = Vec::new();
         self.flights.retain(|key, flight| {
             if flight.deadline <= now {
-                expired.push((flight.id, key.clone()));
+                expired.push((
+                    flight.id,
+                    key.clone(),
+                    flight.deadline,
+                    flight.origin_started,
+                ));
                 false
             } else {
                 next_expiry = next_expiry.min(flight.deadline);
@@ -144,13 +153,19 @@ impl TenantState {
             }
         });
         expired.sort_unstable();
-        for (generation, key) in expired {
+        for (generation, key, deadline, started) in expired {
             increment(&mut self.stats.expired);
+            let kind = if started {
+                self.origin_deadline(&key, now, deadline, config, limits);
+                AuditKind::OriginTimeout
+            } else {
+                AuditKind::Expired
+            };
             self.log(
-                capacity,
+                config.audit_capacity,
                 Audit {
                     at: now,
-                    kind: AuditKind::Expired,
+                    kind,
                     generation,
                     key: Some(key),
                     version: None,
@@ -160,7 +175,27 @@ impl TenantState {
         self.next_expiry = next_expiry;
     }
 
-    fn retry_at(&mut self, key: &str, now: Tick, limit: usize, delay: Tick) {
+    fn origin_deadline(
+        &mut self,
+        key: &str,
+        now: Tick,
+        deadline: Tick,
+        config: &Config,
+        limits: &Tenant,
+    ) {
+        increment(&mut self.stats.origin_timeouts);
+        self.retry_at(
+            key,
+            now,
+            limits.queue_limit * 2,
+            deadline.saturating_add(config.retry_ms),
+        );
+    }
+
+    fn retry_at(&mut self, key: &str, now: Tick, limit: usize, until: Tick) {
+        if until <= now {
+            return;
+        }
         self.retry.retain(|_, at| *at > now);
         if self.retry.len() == limit && !self.retry.contains_key(key) {
             if let Some((oldest, _)) = self
@@ -172,7 +207,7 @@ impl TenantState {
                 self.retry.remove(&oldest);
             }
         }
-        self.retry.insert(key.into(), now.saturating_add(delay));
+        self.retry.insert(key.into(), until);
     }
 
     fn stats(&self) -> Stats {
@@ -265,7 +300,7 @@ impl Cache {
         let state = map.get_mut(tenant).ok_or(Error::Tenant)?;
         state.check_time(now)?;
         let tick = state.next()?;
-        state.expire(now, config.audit_capacity);
+        state.expire(now, &config, limits);
         state.memory.observe(key);
 
         let mut source = Tier::Ram;
@@ -314,6 +349,7 @@ impl Cache {
                         id: tick,
                         deadline,
                         predecessor: object.clone(),
+                        origin_started: false,
                     },
                 );
                 state.next_expiry = state.next_expiry.min(deadline);
@@ -378,6 +414,30 @@ impl Cache {
         })
     }
 
+    /// Claims physical origin work for this lease. Call just before issuing the
+    /// request. After a claimed lease times out, subsequent reads observe
+    /// bounded failure backoff. A lease that only waited in a queue expires
+    /// without changing the key's origin status.
+    pub fn start_origin(&self, lease: &Lease, now: Tick) -> Result<bool> {
+        if lease.cache != self.id {
+            return Ok(false);
+        }
+        let config = self.config.read().map_err(|_| Error::Lock)?;
+        let limits = config.tenants.get(lease.tenant()).ok_or(Error::Tenant)?;
+        let mut map = self.shard(lease.tenant())?;
+        let state = map.get_mut(lease.tenant()).ok_or(Error::Tenant)?;
+        state.check_time(now)?;
+        state.expire(now, &config, limits);
+        let Some(flight) = state.flights.get_mut(lease.key()) else {
+            return Ok(false);
+        };
+        if flight.id != lease.id || flight.origin_started {
+            return Ok(false);
+        }
+        flight.origin_started = true;
+        Ok(true)
+    }
+
     pub fn complete(&self, lease: &Lease, now: Tick, origin: Origin) -> Result<Completion> {
         self.finish(lease, now, Some(origin))
     }
@@ -400,10 +460,16 @@ impl Cache {
             .flights
             .get(lease.key())
             .filter(|flight| flight.id == lease.id);
+        let mut timed_out = false;
         let completion = match (flight, origin) {
             (None, _) => Completion::Fenced,
             (Some(flight), _) if now >= flight.deadline => {
+                let deadline = flight.deadline;
+                timed_out = flight.origin_started;
                 state.flights.remove(lease.key());
+                if timed_out {
+                    state.origin_deadline(lease.key(), now, deadline, &config, limits);
+                }
                 Completion::Expired
             }
             (Some(_), None) => {
@@ -412,7 +478,12 @@ impl Cache {
             }
             (Some(_), Some(Origin::Failed)) => {
                 state.flights.remove(lease.key());
-                state.retry_at(lease.key(), now, limits.queue_limit * 2, config.retry_ms);
+                state.retry_at(
+                    lease.key(),
+                    now,
+                    limits.queue_limit * 2,
+                    now.saturating_add(config.retry_ms),
+                );
                 Completion::OriginFailed
             }
             (Some(_), Some(Origin::Bypass)) => {
@@ -466,6 +537,9 @@ impl Cache {
             Completion::Rejected => (&mut state.stats.admission_rejected, AuditKind::Rejected),
             Completion::OriginFailed => (&mut state.stats.failures, AuditKind::Failed),
             Completion::Fenced => (&mut state.stats.fenced, AuditKind::Fenced),
+            Completion::Expired if timed_out => {
+                (&mut state.stats.expired, AuditKind::OriginTimeout)
+            }
             Completion::Expired => (&mut state.stats.expired, AuditKind::Expired),
             Completion::Cancelled => (&mut state.stats.cancelled, AuditKind::Cancelled),
             Completion::Bypassed => (&mut state.stats.bypassed, AuditKind::Bypassed),
@@ -544,10 +618,11 @@ impl Cache {
 
     pub fn collect(&self, tenant: &str, now: Tick) -> Result<usize> {
         let config = self.config.read().map_err(|_| Error::Lock)?;
+        let limits = config.tenants.get(tenant).ok_or(Error::Tenant)?;
         let mut map = self.shard(tenant)?;
         let state = map.get_mut(tenant).ok_or(Error::Tenant)?;
         state.check_time(now)?;
-        state.expire(now, config.audit_capacity);
+        state.expire(now, &config, limits);
         state.retry.retain(|_, deadline| *deadline > now);
         let collected = state.memory.collect(now);
         add(&mut state.stats.collected, collected as u64);
