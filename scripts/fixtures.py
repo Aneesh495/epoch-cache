@@ -11,8 +11,18 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADER = ("at", "tenant", "key", "bytes", "cost", "origin", "purge", "stale")
 WIKI_SHA = "5bb252b40a71d5d3fbefbf405a7512d6ef56e67115c9c13f1bc3f71e7e7d9980"
 TWITTER_SHA = "cbcb5a70ba39f24c17c905be4b4b0e25ee61a6bdc62778ab404c503f3fc9e0e1"
-WORKLOADS = ("expensive-scan", "large-obsolete", "wikimedia-popularity", "twitter-chronological")
+CDN_TRACES = {
+    "wikimedia-cdn": ("wiki-cdn.csv", "f8986a426e987f09f9332d089b911181a63a6b1af69babdc006fa7384a59284c"),
+    "meta-cdn": ("meta-cdn.csv", "1090e9a70e318e5318d978f16f6962022e5aacacbfc534fdda4cced56f7fd293"),
+}
+WORKLOADS = ("expensive-scan", "large-obsolete", "wikimedia-popularity", "twitter-chronological", *CDN_TRACES)
+
+
 MASK = (1 << 64) - 1
+
+
+def workload_budget(name):
+    return 96 * 1024 if name in CDN_TRACES else 12_288
 
 
 class Random:
@@ -53,7 +63,28 @@ def chronological(count):
                    payload, 1 + payload // 128, "up" if payload else "missing", int(changed), 1)
 
 
+def cdn_rows(name, count):
+    filename, expected = CDN_TRACES[name]
+    path = ROOT / "fixtures" / filename
+    with path.open("rb") as handle:
+        if hashlib.file_digest(handle, "sha256").hexdigest() != expected:
+            raise ValueError(f"{name} fixture checksum differs")
+    if not 1 <= count <= 64_000:
+        raise ValueError(f"{name} excerpt contains 64,000 reads")
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        next(reader)
+        for index, (at, key, size, cost, changed) in enumerate(reader):
+            if index == count:
+                break
+            yield (int(at), "beta" if int(key) % 5 == 0 else "alpha", "object-" + key,
+                   int(size), int(cost), "up", int(changed), 1)
+
+
 def rows(workload, count):
+    if workload in CDN_TRACES:
+        yield from cdn_rows(workload, count)
+        return
     if workload == "twitter-chronological":
         yield from chronological(count)
         return
