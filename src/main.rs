@@ -45,7 +45,14 @@ enum Command {
     Config,
 }
 
-fn main() -> service::ServerResult<()> {
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("epoch-cache: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> service::ServerResult<()> {
     match Cli::parse().command {
         Command::Serve {
             bind,
