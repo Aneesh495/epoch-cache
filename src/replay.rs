@@ -292,7 +292,10 @@ pub fn run(
         tenant.ram_bytes = budget;
     }
     let cache = Cache::new(config)?;
-    let mut reader = BufReader::new(File::open(input).map_err(|error| format!("cannot read trace {}: {error}", input.display()))?);
+    let mut reader = BufReader::new(
+        File::open(input)
+            .map_err(|error| format!("cannot read trace {}: {error}", input.display()))?,
+    );
     let mut line = String::new();
     if !next_line(&mut reader, &mut line)? || line.trim_end() != TRACE_HEADER {
         return Err("unknown trace schema".into());
