@@ -1,0 +1,57 @@
+name: Deploy GitHub Pages
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Generate and verify the synthetic replay
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
+          make bootstrap
+          make demo OUT=out/pages
+          make verify OUT=out/pages
+          node viewer/stage-pages.mjs
+          npm install --prefix /tmp/epoch-pages-browser --no-audit --no-fund --ignore-scripts playwright@1.63.0
+          python -m http.server 8765 --bind 127.0.0.1 > /tmp/epoch-pages-http.log 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          for _ in $(seq 1 30); do curl --fail --silent http://127.0.0.1:8765/_site/ > /dev/null && break; sleep 1; done
+          NODE_PATH=/tmp/epoch-pages-browser/node_modules node viewer/pages.test.cjs
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
