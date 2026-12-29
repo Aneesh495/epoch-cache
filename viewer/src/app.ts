@@ -256,7 +256,9 @@ function tenantPath() {
   if (!/^[A-Za-z0-9-]{1,32}$/.test(name)) throw new Error("Invalid tenant name");
   return encodeURIComponent(name);
 }
+const hostedEvidence = document.documentElement.dataset.hostedEvidence === "true";
 async function api(path: string, method = "GET"): Promise<unknown> {
+  if (hostedEvidence) throw new Error("Hosted evidence is read-only; run the native service for operations.");
   const token = byId<HTMLInputElement>("token").value;
   const headers: HeadersInit = token ? { Authorization: "Bearer " + token } : {};
   const response = await fetch(path, { method, headers, cache: "no-store" });
@@ -308,8 +310,13 @@ byId<HTMLFormElement>("purge").onsubmit = event => {
     notice("Purged " + key + (object(receipt) && count(receipt.generation) ? " at generation " + receipt.generation : ""));
   });
 };
+if (hostedEvidence) {
+  byId("operator").remove();
+  byId("purge").remove();
+  byId("audit-empty").textContent = "Open a saved synthetic audit ledger; no service is connected.";
+}
 show("replay");
-void fetch("/sample.json", { cache: "no-store" }).then(async response => {
+void fetch(new URL("sample.json", document.baseURI), { cache: "no-store" }).then(async response => {
   if (response.ok && !reports.length) useDocument(await response.json());
 }).catch(() => undefined);
 
